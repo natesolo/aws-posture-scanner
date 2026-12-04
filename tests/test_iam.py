@@ -73,3 +73,46 @@ def test_pagination_reaches_every_user():
 def test_unexpected_error_is_raised_not_hidden():
     with pytest.raises(FakeClientError):
         check_user_mfa(FakeIAM({"x": {"console": "AccessDenied", "mfa": False}}))
+
+
+# --- access key age ---------------------------------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from scanner.checks.iam import check_access_key_age  # noqa: E402
+
+NOW = datetime(2026, 12, 4, tzinfo=timezone.utc)
+
+
+class FakeIAMKeys(FakeIAM):
+    """keys: name -> list of (age_days, status)."""
+
+    def __init__(self, keys, page_size=100):
+        super().__init__({n: {"console": False, "mfa": False} for n in keys}, page_size=page_size)
+        self.keys = keys
+
+    def list_access_keys(self, UserName):
+        return {"AccessKeyMetadata": [
+            {"AccessKeyId": f"AKIAEXAMPLE{i:04d}", "Status": status, "CreateDate": NOW - timedelta(days=age)}
+            for i, (age, status) in enumerate(self.keys[UserName])
+        ]}
+
+
+def test_new_key_passes():
+    assert check_access_key_age(FakeIAMKeys({"dev": [(30, "Active")]}), now=NOW) == []
+
+
+def test_old_active_key_is_flagged_without_full_key_id():
+    [finding] = check_access_key_age(FakeIAMKeys({"dev": [(200, "Active")]}), now=NOW)
+    assert finding.severity == "MEDIUM"
+    assert finding.resource == "dev/0000"
+    assert "200 days" in finding.detail
+    assert "AKIA" not in finding.resource + finding.detail
+
+
+def test_old_inactive_key_is_ignored():
+    assert check_access_key_age(FakeIAMKeys({"dev": [(400, "Inactive")]}), now=NOW) == []
+
+
+def test_exactly_90_days_passes():
+    assert check_access_key_age(FakeIAMKeys({"dev": [(90, "Active")]}), now=NOW) == []

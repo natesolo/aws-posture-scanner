@@ -18,3 +18,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build -t aws-posture-scanner:ci .
+      - name: Check it runs as non-root
+        run: test "$(docker run --rm --entrypoint id aws-posture-scanner:ci -u)" != "0"

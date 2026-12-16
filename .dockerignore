@@ -7,3 +7,4 @@ tests
 *.md
 .env
 infra
+scripts

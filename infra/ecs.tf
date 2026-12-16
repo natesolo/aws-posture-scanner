@@ -37,6 +37,12 @@ resource "aws_ecs_task_definition" "scanner" {
     image                  = "${aws_ecr_repository.scanner.repository_url}:${var.image_tag}"
     essential              = true
     readonlyRootFilesystem = true
+    environment = [
+      { name = "REPORT_BUCKET", value = aws_s3_bucket.reports.bucket },
+    ]
+    secrets = [
+      { name = "SLACK_WEBHOOK_URL", valueFrom = local.webhook_param_arn },
+    ]
     logConfiguration = {
       logDriver = "awslogs"
       options = {

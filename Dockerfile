@@ -1,5 +1,6 @@
 # Small, pinned base image. Same Python version as CI.
-FROM python:3.12-slim
+# Pulled from the AWS ECR Public mirror of Docker Hub: no Docker Hub login or rate limits.
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 # Don't write .pyc files; send logs straight to stdout (CloudWatch reads stdout).
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -93,8 +93,11 @@ jobs:
       - name: Block deploy on CRITICAL vulnerabilities
         run: |
           TAG=${{ steps.image.outputs.tag }}
-          # The scan starts a few seconds after the push, so poll instead of using
-          # "aws ecr wait", which fails at once if the scan doesn't exist yet.
+          # Scan-on-push didn't always fire for images pushed from CI, so start the
+          # scan explicitly. If one already ran, ECR refuses a second one; that's fine.
+          aws ecr start-image-scan --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG >/dev/null 2>&1 \
+            && echo "Started scan" || echo "Scan already started or done"
+          # Poll instead of "aws ecr wait", which fails at once if the scan doesn't exist yet.
           for i in $(seq 1 30); do
             STATUS=$(aws ecr describe-images --repository-name ${{ env.REPO_NAME }} --image-ids imageTag=$TAG \
               --query 'imageDetails[0].imageScanStatus.status' --output text 2>/dev/null || echo PENDING)

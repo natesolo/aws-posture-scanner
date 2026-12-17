@@ -1,0 +1,113 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write   # lets jobs request a GitHub OIDC token for AWS
+
+# Never run two deploys at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  ACCOUNT_ID: "355750681084"
+  REPO_NAME: aws-posture-scanner
+  TF_VERSION: 1.17.2
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+
+  # Pull requests: build the image and preview infra changes. Read-only role.
+  plan:
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build -t scanner:ci .
+      - name: Check it runs as non-root
+        run: test "$(docker run --rm --entrypoint id scanner:ci -u)" != "0"
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/github-posture-scanner-plan
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: Terraform plan
+        working-directory: infra
+        run: |
+          terraform fmt -check
+          terraform init -input=false
+          terraform validate
+          # Plan against the image that's running now; the PR's image isn't pushed yet.
+          CURRENT=$(aws ecs describe-task-definition --task-definition ${{ env.REPO_NAME }} \
+            --query 'taskDefinition.containerDefinitions[0].image' --output text | cut -d: -f2)
+          terraform plan -input=false -var image_tag=$CURRENT
+
+  # main: build, push, scan, deploy. Deploy role.
+  deploy:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/github-posture-scanner-deploy
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - name: Build and push image tagged with the commit
+        id: image
+        run: |
+          TAG=${GITHUB_SHA::7}
+          IMAGE=${{ steps.ecr.outputs.registry }}/${{ env.REPO_NAME }}:$TAG
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # Tags are immutable, so a re-run of the same commit reuses the image.
+          if aws ecr describe-images --repository-name ${{ env.REPO_NAME }} --image-ids imageTag=$TAG >/dev/null 2>&1; then
+            echo "Image $TAG already in ECR"
+            exit 0
+          fi
+          docker build --provenance=false -t $IMAGE .
+          test "$(docker run --rm --entrypoint id $IMAGE -u)" != "0"
+          docker push $IMAGE
+
+      - name: Block deploy on CRITICAL vulnerabilities
+        run: |
+          TAG=${{ steps.image.outputs.tag }}
+          aws ecr wait image-scan-complete --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG
+          CRIT=$(aws ecr describe-image-scan-findings --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG \
+            --query 'imageScanFindings.findingSeverityCounts.CRITICAL' --output text)
+          echo "CRITICAL findings: $CRIT"
+          if [ "$CRIT" != "None" ] && [ "$CRIT" -gt 0 ]; then
+            echo "::error::Image has $CRIT CRITICAL vulnerabilities. Not deploying."
+            exit 1
+          fi
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: Terraform apply
+        working-directory: infra
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -var image_tag=${{ steps.image.outputs.tag }} -out=tfplan
+          terraform apply -input=false tfplan

@@ -93,7 +93,19 @@ jobs:
       - name: Block deploy on CRITICAL vulnerabilities
         run: |
           TAG=${{ steps.image.outputs.tag }}
-          aws ecr wait image-scan-complete --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG
+          # The scan starts a few seconds after the push, so poll instead of using
+          # "aws ecr wait", which fails at once if the scan doesn't exist yet.
+          for i in $(seq 1 30); do
+            STATUS=$(aws ecr describe-images --repository-name ${{ env.REPO_NAME }} --image-ids imageTag=$TAG \
+              --query 'imageDetails[0].imageScanStatus.status' --output text 2>/dev/null || echo PENDING)
+            echo "Scan status: $STATUS"
+            [ "$STATUS" = "COMPLETE" ] && break
+            if [ "$STATUS" = "FAILED" ] || [ "$STATUS" = "UNSUPPORTED_IMAGE" ]; then
+              echo "::error::Image scan $STATUS. Not deploying."; exit 1
+            fi
+            sleep 10
+          done
+          [ "$STATUS" = "COMPLETE" ] || { echo "::error::Scan didn't finish in 5 minutes."; exit 1; }
           CRIT=$(aws ecr describe-image-scan-findings --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG \
             --query 'imageScanFindings.findingSeverityCounts.CRITICAL' --output text)
           echo "CRITICAL findings: $CRIT"

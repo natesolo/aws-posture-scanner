@@ -1,0 +1,5 @@
+# CRITICAL CVEs accepted for now. One per line: CVE-ID  EXPIRES(YYYY-MM-DD)  REASON
+# Expired lines stop counting, so the deploy blocks again and forces a recheck.
+# Never add a blanket rule; every entry names one CVE and says why it's not reachable.
+CVE-2026-151128  2027-01-16  perl in Debian base image; scanner is Python only, never runs perl, no inbound ports
+CVE-2026-151129  2027-01-16  perl in Debian base image; scanner is Python only, never runs perl, no inbound ports

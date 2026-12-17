@@ -110,13 +110,20 @@ jobs:
             sleep 10
           done
           [ "$STATUS" = "COMPLETE" ] || { echo "::error::Scan didn't finish in 5 minutes."; exit 1; }
-          CRIT=$(aws ecr describe-image-scan-findings --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG \
-            --query 'imageScanFindings.findingSeverityCounts.CRITICAL' --output text)
-          echo "CRITICAL findings: $CRIT"
-          if [ "$CRIT" != "None" ] && [ "$CRIT" -gt 0 ]; then
-            echo "::error::Image has $CRIT CRITICAL vulnerabilities. Not deploying."
+          # Every CRITICAL blocks the deploy unless it's in scan-exceptions.txt and not expired.
+          CRITS=$(aws ecr describe-image-scan-findings --repository-name ${{ env.REPO_NAME }} --image-id imageTag=$TAG \
+            --query 'imageScanFindings.findings[?severity==`CRITICAL`].name' --output text | tr '\t' '\n' | grep -v '^None$' | sort -u)
+          TODAY=$(date -u +%F)
+          ACCEPTED=$(grep -v '^#' .github/scan-exceptions.txt | awk -v today="$TODAY" 'NF && $2 >= today {print $1}' | sort -u)
+          BLOCKING=$(comm -23 <(echo "$CRITS" | grep . || true) <(echo "$ACCEPTED" | grep . || true))
+          for cve in $(comm -12 <(echo "$CRITS" | grep . || true) <(echo "$ACCEPTED" | grep . || true)); do
+            echo "::warning::$cve is CRITICAL but accepted in scan-exceptions.txt"
+          done
+          if [ -n "$BLOCKING" ]; then
+            echo "::error::CRITICAL vulnerabilities with no exception: $(echo $BLOCKING). Not deploying."
             exit 1
           fi
+          echo "No blocking CRITICAL vulnerabilities."
 
       - uses: hashicorp/setup-terraform@v3
         with:
